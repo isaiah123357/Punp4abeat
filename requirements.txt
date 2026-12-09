@@ -3,3 +3,5 @@ anthropic>=0.40
 pandas
 openpyxl
 python-docx
+requests
+beautifulsoup4

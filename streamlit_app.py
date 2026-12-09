@@ -18,6 +18,9 @@ TRACKER_FILE = "partner_tracker.json"
 STATUSES = ["Prospect", "Contacted", "In talks", "Confirmed", "Declined"]
 TYPES = ["Sponsor", "Partner org", "Grant", "Group class", "Media"]
 ASSETS = Path(__file__).parent / "assets"
+SITE = "https://www.pump4abeat.com"
+SITE_PAGES = ["", "/about-us", "/cpr-classes", "/register-for-cpr-classes", "/what-we-do",
+              "/community-events", "/contact"]
 LOGO = str(ASSETS / "logo.png")
 
 st.set_page_config(page_title="Pump4ABeat Bot Pro", page_icon=LOGO, layout="wide")
@@ -145,10 +148,47 @@ def file_to_blocks(f):
     return [{"type": "text", "text": f"[Attached file: {f.name}]\n{text}"}]
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def website_text():
+    """Read pump4abeat.com (refreshed every 6 hours) so the bot knows the current site."""
+    import requests
+    from bs4 import BeautifulSoup
+    def grab(path):
+        try:
+            r = requests.get(SITE + path, timeout=6,
+                             headers={"User-Agent": "Mozilla/5.0 (Pump4ABeatBotPro)"})
+            if r.status_code != 200:
+                return None
+            soup = BeautifulSoup(r.text, "html.parser")
+            for tag in soup(["script", "style", "noscript", "svg", "header", "footer", "nav"]):
+                tag.decompose()
+            main = soup.find("main") or soup.body or soup
+            lines = [ln.strip() for ln in main.get_text("\n").splitlines()]
+            text = "\n".join(ln for ln in lines if ln)
+            alts = [i.get("alt", "").strip() for i in main.find_all("img") if i.get("alt", "").strip()]
+            if alts:
+                text += "\n[Image descriptions] " + " | ".join(alts)
+            return f"--- PAGE: {SITE}{path or '/'} ---\n{text[:6000]}"
+        except Exception:
+            return None
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(SITE_PAGES)) as pool:
+        parts = [p for p in pool.map(grab, SITE_PAGES) if p]
+    fetched = datetime.now().strftime("%b %d, %Y %I:%M %p")
+    return "\n\n".join(parts)[:40000], fetched, len(parts)
+
+
 def stream_reply(messages):
     """Stream the AI reply as text chunks."""
-    system = [{"type": "text", "text": SYSTEM_PROMPT,
-               "cache_control": {"type": "ephemeral"}}]  # prompt caching = faster replies
+    system = [{"type": "text", "text": SYSTEM_PROMPT}]
+    site, fetched, n = website_text()
+    if site:
+        system.append({"type": "text", "text": (
+            f"=== LIVE WEBSITE CONTENT (www.pump4abeat.com, read {fetched}) ===\n"
+            "This is the current public website. For class dates, prices and events, it wins over "
+            "older flyer info above. Mention 'per pump4abeat.com' when you use it.\n\n" + site)})
+    system[-1]["cache_control"] = {"type": "ephemeral"}  # prompt caching = faster replies
     if st.session_state.get("language") == "Español":
         system.append({"type": "text", "text": "Respond in Spanish (español) unless asked otherwise."})
     kwargs = dict(model=MODEL, max_tokens=8000, system=system, messages=messages)
@@ -233,8 +273,10 @@ def dashboard_page():
             else:
                 st.info(msg)
         st.subheader("Contact")
-        st.markdown("📞 315-553-4500  \n✉️ inquire@pump4abeat.com  \n🌐 www.pump4abeat.com  \n"
+        st.markdown("📞 315-553-4500  \n✉️ inquiries@pump4abeat.com  \n🌐 www.pump4abeat.com  \n"
                     "📸 @pump4abeat")
+        st.link_button("Register page on pump4abeat.com", f"{SITE}/register-for-cpr-classes",
+                       width="stretch")
     footer()
 
 
@@ -459,6 +501,13 @@ with st.sidebar:
     st.divider()
     st.selectbox("Language", ["English", "Español"], key="language")
     st.toggle("Web search", key="web_search", help="Let the AI look up current grants, funders and news.")
+    st.link_button("🌐 pump4abeat.com", SITE, width="stretch")
+    _site, _fetched, _n = website_text()
+    st.caption(f"Bot synced with {_n} website pages · {_fetched}" if _n
+               else "Couldn't reach pump4abeat.com right now. Using saved info.")
+    if st.button("↻ Re-sync website", width="stretch"):
+        website_text.clear()
+        st.rerun()
     if st.button("🆕 New chat", width="stretch"):
         st.session_state.messages = []
         st.switch_page(PAGES["chat"])
