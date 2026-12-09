@@ -43,7 +43,15 @@ h1, h2, h3 { font-weight: 800 !important; letter-spacing: -.01em; }
 .p4-muted { color: #b8b8b8; font-size: .9rem; }
 [data-testid="stMetricValue"] { color: #e9c46a; }
 [data-testid="stChatMessage"] { border-radius: 14px; }
-.stButton button { border-radius: 10px; }
+.stButton button, .stDownloadButton button, .stFormSubmitButton button {
+  border-radius: 10px; height: auto; min-height: 2.5rem; padding-top: .45rem; padding-bottom: .45rem; }
+.stButton button *, .stDownloadButton button *, .stFormSubmitButton button * {
+  white-space: normal !important; overflow: visible !important; text-overflow: clip !important;
+  line-height: 1.3; }
+[data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * {
+  white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }
+[data-testid="stMetricDelta"] * { white-space: normal !important; }
+.p4-hero h1 { line-height: 1.25; overflow-wrap: anywhere; }
 .p4-foot { color: #8a8a8a; font-size: .75rem; text-align: center; margin-top: 2.5rem; }
 </style>
 """,
@@ -79,10 +87,10 @@ def default_tracker():
     return pd.DataFrame([
         {"Organization": "GOTB 2027 sponsors & partners", "Type": "Sponsor", "Amount": 0,
          "Deadline": date(2027, 2, 15), "Status": "Prospect",
-         "Notes": "Fair & Summit planned March or April 2027. Set the real sign-up deadline."},
-        {"Organization": "Syracuse (NY) Alumni Chapter, Kappa Alpha Psi", "Type": "Partner org",
+         "Notes": "Fair planned Mar/Apr 2027"},
+        {"Organization": "Kappa Alpha Psi (Syracuse Alumni)", "Type": "Partner org",
          "Amount": 0, "Deadline": None, "Status": "Confirmed",
-         "Notes": "GOTB 2026 co-presenting partner"},
+         "Notes": "GOTB 2026 co-presenter"},
     ])
 
 
@@ -188,8 +196,8 @@ def dashboard_page():
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("GOTB partner orgs (2026)", "36", "from 20+ in 2025")
     c2.metric("Participation growth", "~63%", "GOTB 2026")
-    c3.metric("Class price", "$65", "AHA 2-year eCard", delta_color="off")
-    c4.metric("Partners confirmed", confirmed, f"{active} in progress", delta_color="off")
+    c3.metric("Class price", "$65", "AHA 2-year eCard", delta_color="off", delta_arrow="off")
+    c4.metric("Partners confirmed", confirmed, f"{active} in progress", delta_color="off", delta_arrow="off")
 
     left, right = st.columns([1.4, 1], gap="large")
     with left:
@@ -334,11 +342,11 @@ def tracker_page():
         edited = st.data_editor(
             df, num_rows="dynamic", width="stretch", hide_index=True,
             column_config={
-                "Organization": st.column_config.TextColumn(required=True, width="medium"),
-                "Type": st.column_config.SelectboxColumn(options=TYPES, required=True),
-                "Amount": st.column_config.NumberColumn(format="$%d", min_value=0),
+                "Organization": st.column_config.TextColumn(required=True, width=250),
+                "Type": st.column_config.SelectboxColumn(options=TYPES, required=True, width="small"),
+                "Amount": st.column_config.NumberColumn(format="$%d", min_value=0, width=100),
                 "Deadline": st.column_config.DateColumn(format="MMM D, YYYY"),
-                "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True),
+                "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True, width="small"),
                 "Notes": st.column_config.TextColumn(width="large"),
             },
         )
