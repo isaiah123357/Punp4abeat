@@ -207,6 +207,13 @@ def api_history():
     return msgs
 
 
+def _has_secrets():
+    try:
+        return len(st.secrets) > 0
+    except Exception:
+        return False
+
+
 # ─── LOGIN ──────────────────────────────────────────────────────────
 def login_screen():
     _, mid, _ = st.columns([1, 1.3, 1])
@@ -215,10 +222,15 @@ def login_screen():
         st.image(LOGO, width=170)
         hero("Pump4ABeat Bot Pro", "AI assistant · Kontinuity Healthiness & Wellness LLC",
              kicker="TEAM SIGN-IN")
+        real_pw = str(st.secrets.get("APP_PASSWORD", "")) if _has_secrets() else ""
+        if not real_pw:
+            st.warning("This app is locked until a team password is set. In Streamlit, open "
+                       "Manage app → Settings → Secrets and add APP_PASSWORD.")
+            st.stop()
         with st.form("login"):
             pw = st.text_input("Password", type="password")
             if st.form_submit_button("Sign in", type="primary", width="stretch"):
-                if hmac.compare_digest(pw, str(st.secrets.get("APP_PASSWORD", "pump4abeat"))):
+                if hmac.compare_digest(pw, real_pw):
                     st.session_state.authed = True
                     st.rerun()
                 else:
@@ -272,6 +284,21 @@ def dashboard_page():
                 st.warning(msg)
             else:
                 st.info(msg)
+        st.subheader("Next classes")
+        sch = schedule()
+        nxt = sch[sch["Date"].notna() & (sch["Date"] >= today)].sort_values("Date").head(3)
+        if nxt.empty:
+            st.markdown('<p class="p4-muted">No classes scheduled. Add some in Class Schedule.</p>',
+                        unsafe_allow_html=True)
+        for _, r in nxt.iterrows():
+            s_, g_ = int(r["Seats"] or 0), int(r["Registered"] or 0)
+            st.markdown(f"**{r['Date']:%a %b %d}** · {r['Course']}  \n"
+                        f"{g_}/{s_} seats filled")
+        cv = add_expiry(certs())
+        due_n = int(cv["Status"].isin(["Renew soon", "Expired"]).sum())
+        if due_n:
+            st.warning(f"{due_n} student certification(s) expire within 90 days or already "
+                       "expired. See Certifications.")
         st.subheader("Contact")
         st.markdown("📞 315-553-4500  \n✉️ inquiries@pump4abeat.com  \n🌐 www.pump4abeat.com  \n"
                     "📸 @pump4abeat")
@@ -465,6 +492,302 @@ def media_page():
     footer()
 
 
+# ─── PUMP4ABEAT FEATURES: schedule, certifications, group quotes ─────
+COURSES = ["BLS Provider", "Heartsaver CPR AED", "Heartsaver First Aid CPR AED",
+           "Hands-Only CPR demo (free)", "Narcan", "Stop the Bleed", "Instructor course", "Other"]
+PRICE_EACH, PRICE_GROUP, GROUP_MIN = 65, 60, 5   # from pump4abeat.com/cpr-classes
+SCHEDULE_FILE, CERTS_FILE = "class_schedule.json", "certifications.json"
+DUNBAR = "Syracuse Dunbar Center, 1453 S State St"
+
+
+def load_table(path, default_rows, date_cols):
+    if os.path.exists(path):
+        try:
+            df = pd.read_json(path, orient="records")
+        except Exception:
+            df = pd.DataFrame(default_rows)
+    else:
+        df = pd.DataFrame(default_rows)
+    for c in date_cols:
+        if c not in df:
+            df[c] = None
+        df[c] = pd.to_datetime(df[c], errors="coerce").dt.date
+    return df
+
+
+def save_table(df, path, date_cols):
+    out = df.copy()
+    for c in date_cols:
+        out[c] = out[c].astype(str).replace({"NaT": None, "None": None})
+    out.to_json(path, orient="records", indent=2)
+
+
+def schedule():
+    if "schedule" not in st.session_state:
+        st.session_state.schedule = load_table(SCHEDULE_FILE, [
+            {"Date": "2026-11-05", "Time": "11:00 AM - 3:30 PM", "Course": "BLS Provider",
+             "Location": DUNBAR, "Seats": 15, "Registered": 0, "Price": PRICE_EACH,
+             "Notes": "BLS + Heartsaver offered"},
+            {"Date": "2026-12-17", "Time": "11:00 AM - 3:30 PM", "Course": "Heartsaver CPR AED",
+             "Location": DUNBAR, "Seats": 15, "Registered": 0, "Price": PRICE_EACH,
+             "Notes": "BLS + Heartsaver offered"},
+        ], ["Date"])
+    return st.session_state.schedule
+
+
+def certs():
+    if "certs" not in st.session_state:
+        df = load_table(CERTS_FILE, [], ["Class date", "Card issued"])
+        for c in ["Name", "Email", "Phone", "Course", "Organization"]:
+            if c not in df:
+                df[c] = pd.Series(dtype="object")
+        st.session_state.certs = df[["Name", "Email", "Phone", "Organization", "Course",
+                                     "Class date", "Card issued"]]
+    return st.session_state.certs
+
+
+def add_expiry(df):
+    """AHA cards are valid 2 years: work out expiry and status for each student."""
+    out = df.copy()
+    today = date.today()
+
+    def exp(d):
+        if pd.isna(d) or d is None:
+            return None
+        try:
+            return d.replace(year=d.year + 2)
+        except ValueError:        # Feb 29
+            return d.replace(year=d.year + 2, day=28)
+
+    out["Expires"] = [exp(d) for d in out["Card issued"]]
+
+    def status(e):
+        if e is None:
+            return "No card date"
+        days = (e - today).days
+        if days < 0:
+            return "Expired"
+        if days <= 90:
+            return "Renew soon"
+        return "Active"
+
+    out["Status"] = [status(e) for e in out["Expires"]]
+    out["Days left"] = [None if e is None else (e - today).days for e in out["Expires"]]
+    return out
+
+
+def group_price(n):
+    return PRICE_GROUP if n >= GROUP_MIN else PRICE_EACH
+
+
+def schedule_page():
+    hero("Class Schedule", "Every class, every seat. Know what's filling up and what needs promo.")
+    df = schedule()
+    today = date.today()
+    up = df[df["Date"].notna() & (df["Date"] >= today)].sort_values("Date")
+    seats = int(pd.to_numeric(up["Seats"], errors="coerce").fillna(0).sum())
+    reg = int(pd.to_numeric(up["Registered"], errors="coerce").fillna(0).sum())
+    revenue = float((pd.to_numeric(up["Registered"], errors="coerce").fillna(0)
+                     * pd.to_numeric(up["Price"], errors="coerce").fillna(0)).sum())
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Upcoming classes", len(up))
+    c2.metric("Seats filled", f"{reg}/{seats}" if seats else "0")
+    c3.metric("Fill rate", f"{(reg / seats * 100):.0f}%" if seats else "–")
+    c4.metric("Expected revenue", f"${revenue:,.0f}")
+
+    if not up.empty:
+        st.subheader("Coming up")
+        for i, r in up.head(6).iterrows():
+            s = int(r["Seats"] or 0)
+            g = int(r["Registered"] or 0)
+            left = max(s - g, 0)
+            days = (r["Date"] - today).days
+            with st.container(border=True):
+                a, b = st.columns([2.2, 1])
+                with a:
+                    st.markdown(f"**{r['Date']:%a, %b %d, %Y}** · {r['Time']}  \n"
+                                f"{r['Course']} · {r['Location']}")
+                    st.progress(min(g / s, 1.0) if s else 0.0,
+                                text=f"{g} of {s} seats filled · {left} left · in {days} days")
+                with b:
+                    if st.button("Promo for this class", key=f"promo_{i}", width="stretch"):
+                        go_chat(f"Write promo for this Pump4ABeat class: {r['Course']} on "
+                                f"{r['Date']:%A, %B %d, %Y}, {r['Time']}, at {r['Location']}. "
+                                f"{left} of {s} seats left, ${r['Price']} per person "
+                                f"(${PRICE_GROUP} each for groups of {GROUP_MIN}+). Give me an "
+                                "Instagram caption, a Facebook post, a short text/email blast, and a "
+                                "'last seats' urgency version. Register via inquiries@pump4abeat.com "
+                                "or www.pump4abeat.com/register-for-cpr-classes.")
+                    if st.button("Reminder for students", key=f"remind_{i}", width="stretch"):
+                        go_chat(f"Write a friendly reminder email and a short text message for "
+                                f"students registered for the Pump4ABeat {r['Course']} class on "
+                                f"{r['Date']:%A, %B %d}, {r['Time']}, at {r['Location']}. Include "
+                                "what to wear (comfortable clothes, floor practice on manikins), "
+                                "arrive 10 minutes early, eCard by email within 24 hours, and how to "
+                                "reach us (315-553-4500, inquiries@pump4abeat.com).")
+
+    st.subheader("All classes")
+    with st.form("schedule_form"):
+        edited = st.data_editor(
+            df, num_rows="dynamic", width="stretch", hide_index=True,
+            column_config={
+                "Date": st.column_config.DateColumn(format="ddd MMM D, YYYY", required=True),
+                "Time": st.column_config.TextColumn(width=150),
+                "Course": st.column_config.SelectboxColumn(options=COURSES, required=True),
+                "Location": st.column_config.TextColumn(width="medium"),
+                "Seats": st.column_config.NumberColumn(min_value=0, width=70),
+                "Registered": st.column_config.NumberColumn(min_value=0, width=90),
+                "Price": st.column_config.NumberColumn(format="$%d", min_value=0, width=80),
+                "Notes": st.column_config.TextColumn(width="medium"),
+            },
+        )
+        if st.form_submit_button("💾 Save schedule", type="primary"):
+            st.session_state.schedule = edited.reset_index(drop=True)
+            save_table(st.session_state.schedule, SCHEDULE_FILE, ["Date"])
+            st.toast("Schedule saved")
+            st.rerun()
+    st.download_button("⬇️ Export schedule (CSV)", df.to_csv(index=False),
+                       "pump4abeat_schedule.csv")
+    footer()
+
+
+def certs_page():
+    hero("Certifications", "Track every student's AHA card. Cards last 2 years, so renewals are repeat business.")
+    df = certs()
+    view = add_expiry(df)
+    counts = view["Status"].value_counts()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Students tracked", len(view))
+    c2.metric("Active cards", int(counts.get("Active", 0)))
+    c3.metric("Renew in 90 days", int(counts.get("Renew soon", 0)))
+    c4.metric("Expired", int(counts.get("Expired", 0)))
+
+    due = view[view["Status"].isin(["Renew soon", "Expired"])].sort_values("Days left")
+    if not due.empty:
+        st.subheader("Renewals to reach out to")
+        st.dataframe(due[["Name", "Email", "Phone", "Course", "Expires", "Days left"]],
+                     hide_index=True, width="stretch")
+        a, b = st.columns(2)
+        if a.button("✉️ Draft renewal reminders", type="primary", width="stretch"):
+            people = "; ".join(f"{r['Name']} ({r['Course']}, expires {r['Expires']})"
+                               for _, r in due.head(40).iterrows())
+            nxt = schedule()
+            nxt = nxt[nxt["Date"].notna() & (nxt["Date"] >= date.today())].sort_values("Date")
+            dates = ", ".join(f"{r['Date']:%b %d} ({r['Course']})" for _, r in nxt.head(3).iterrows())
+            go_chat("Write a warm renewal reminder email template and a short text message for "
+                    "Pump4ABeat students whose AHA certification card is expiring or expired. "
+                    "Use [FIRST NAME] and [EXPIRATION DATE] merge fields. Mention upcoming class "
+                    f"dates: {dates or '[NEXT CLASS DATES]'}, $65 per person and $60 each for "
+                    "groups of 5+. Then list a personalized one-line opener for each of these "
+                    f"students: {people}")
+        b.download_button("⬇️ Renewal list (CSV)", due.to_csv(index=False),
+                          "pump4abeat_renewals.csv", width="stretch")
+    elif len(view):
+        st.success("No cards expire in the next 90 days.")
+
+    st.subheader("Student roster")
+    st.caption("Add students after each class. Expiry is worked out for you (2 years from the "
+               "card date).")
+    with st.form("certs_form"):
+        edited = st.data_editor(
+            df, num_rows="dynamic", width="stretch", hide_index=True,
+            column_config={
+                "Name": st.column_config.TextColumn(required=True, width="medium"),
+                "Email": st.column_config.TextColumn(width="medium"),
+                "Phone": st.column_config.TextColumn(width="small"),
+                "Organization": st.column_config.TextColumn(width="medium"),
+                "Course": st.column_config.SelectboxColumn(options=COURSES, width="medium"),
+                "Class date": st.column_config.DateColumn(format="MMM D, YYYY"),
+                "Card issued": st.column_config.DateColumn(format="MMM D, YYYY"),
+            },
+        )
+        if st.form_submit_button("💾 Save roster", type="primary"):
+            st.session_state.certs = edited.reset_index(drop=True)
+            save_table(st.session_state.certs, CERTS_FILE, ["Class date", "Card issued"])
+            st.toast("Roster saved")
+            st.rerun()
+
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇️ Export roster (CSV)", view.to_csv(index=False),
+                       "pump4abeat_roster.csv", width="stretch")
+    up = c2.file_uploader("Import roster CSV", type="csv", label_visibility="collapsed",
+                          key="certs_up")
+    if up is not None and st.session_state.get("last_certs_import") != up.file_id:
+        new = pd.read_csv(up)
+        for c in ["Name", "Email", "Phone", "Organization", "Course", "Class date", "Card issued"]:
+            if c not in new:
+                new[c] = None
+        for c in ["Class date", "Card issued"]:
+            new[c] = pd.to_datetime(new[c], errors="coerce").dt.date
+        st.session_state.certs = new[["Name", "Email", "Phone", "Organization", "Course",
+                                      "Class date", "Card issued"]]
+        st.session_state.last_certs_import = up.file_id
+        save_table(st.session_state.certs, CERTS_FILE, ["Class date", "Card issued"])
+        st.rerun()
+    st.caption("Student info stays in this app, but Streamlit Cloud can reset saved files when "
+               "the app restarts. Export a CSV backup after each class.")
+    footer()
+
+
+def quote_page():
+    hero("Group Quote", "Price a class for a church, chapter, school or employer, then send a quote.")
+    left, right = st.columns([1.1, 1], gap="large")
+    with left:
+        org = st.text_input("Organization", placeholder="e.g. Bethany Baptist Church")
+        contact = st.text_input("Contact person", placeholder="e.g. Deacon Smith")
+        kind = st.selectbox("Type", ["Church", "Greek chapter", "School", "Employer / workplace",
+                                     "Healthcare team", "Community group", "Other"])
+        course = st.selectbox("Course", COURSES[:3] + ["Narcan", "Stop the Bleed"])
+        n = st.number_input("Number of people", min_value=1, max_value=500, value=12)
+        where = st.radio("Where", ["On-site at their location", DUNBAR], horizontal=False)
+        when = st.text_input("Preferred dates", placeholder="e.g. a Saturday in January")
+        addons = st.multiselect("Add-on topics (included in class time if possible)",
+                                ["Narcan", "Stop the Bleed", "Choking relief", "Stroke signs (BE FAST)"])
+        travel = st.number_input("On-site / travel fee ($)", min_value=0, value=0, step=25,
+                                 help="Not listed on the website. Set your own if you charge one.")
+        discount = st.number_input("Extra discount ($ off total)", min_value=0, value=0, step=25)
+
+    each = group_price(n) if course in COURSES[:3] else 0
+    sessions = -(-n // 15)  # 15 seats per class
+    subtotal = each * n
+    total = max(subtotal + travel - discount, 0)
+    with right:
+        with st.container(border=True):
+            st.markdown("### Quote")
+            st.markdown(f"**{org or '[Organization]'}** · {kind}  \n{course} · {n} people")
+            if course in COURSES[:3]:
+                rate_note = (f"Group rate ${PRICE_GROUP}/person ({GROUP_MIN}+ people)"
+                             if n >= GROUP_MIN else f"Standard ${PRICE_EACH}/person")
+                st.markdown(f"{rate_note}: **${subtotal:,.0f}**")
+            else:
+                st.markdown("Community specialty training: set pricing in the letter.")
+            if travel:
+                st.markdown(f"On-site / travel: **${travel:,.0f}**")
+            if discount:
+                st.markdown(f"Discount: **−${discount:,.0f}**")
+            st.markdown(f"## ${total:,.0f}")
+            st.caption(f"{sessions} class session(s) at up to 15 students each · AHA eCard valid "
+                       "2 years · about 3.5 hours")
+        quote_txt = (f"Pump4ABeat Group Quote\nKontinuity Healthiness & Wellness LLC\n\n"
+                     f"For: {org or '[Organization]'} ({kind})\nContact: {contact or '[Name]'}\n"
+                     f"Course: {course}\nPeople: {n}\nLocation: {where}\nPreferred dates: "
+                     f"{when or 'TBD'}\nAdd-ons: {', '.join(addons) or 'None'}\n\n"
+                     f"Price per person: ${each}\nSubtotal: ${subtotal:,.0f}\n"
+                     f"On-site/travel: ${travel:,.0f}\nDiscount: ${discount:,.0f}\n"
+                     f"TOTAL: ${total:,.0f}\nSessions: {sessions} (max 15 per class)\n\n"
+                     "Includes hands-on training and an official AHA eCard valid for 2 years.\n"
+                     "Questions: 315-553-4500 · inquiries@pump4abeat.com · www.pump4abeat.com\n")
+        st.download_button("⬇️ Download quote (.txt)", quote_txt,
+                           f"pump4abeat_quote_{(org or 'group').replace(' ', '_')}.txt",
+                           width="stretch")
+        if st.button("✍️ Write quote letter with AI", type="primary", width="stretch"):
+            go_chat("Turn this into a warm, professional quote letter and short cover email from "
+                    "David E. Cadet, RN, Founder of Pump4ABeat, to the contact below. Explain what "
+                    "the group will learn, the AHA card, logistics, and next steps to book. Keep "
+                    "the numbers exactly as given.\n\n" + quote_txt)
+    footer()
+
+
 # ─── APP ────────────────────────────────────────────────────────────
 if not st.session_state.get("authed"):
     login_screen()
@@ -475,7 +798,10 @@ PAGES = {
     "chat": st.Page(chat_page, title="AI Chat", icon=":material/chat:"),
     "templates": st.Page(templates_page, title="Templates", icon=":material/description:"),
     "tracker": st.Page(tracker_page, title="Partner Tracker", icon=":material/handshake:"),
-    "classes": st.Page(classes_page, title="Classes", icon=":material/favorite:"),
+    "schedule": st.Page(schedule_page, title="Class Schedule", icon=":material/calendar_month:"),
+    "certs": st.Page(certs_page, title="Certifications", icon=":material/badge:"),
+    "quote": st.Page(quote_page, title="Group Quote", icon=":material/request_quote:"),
+    "classes": st.Page(classes_page, title="What We Teach", icon=":material/favorite:"),
     "media": st.Page(media_page, title="Ads & Media", icon=":material/campaign:"),
 }
 
