@@ -1,0 +1,461 @@
+"""Pump4ABeat Bot Pro: AI assistant for Pump4ABeat / Kontinuity Healthiness & Wellness LLC."""
+import base64
+import hmac
+import io
+import os
+from datetime import date, datetime
+from pathlib import Path
+
+import anthropic
+import pandas as pd
+import streamlit as st
+
+from knowledge import CLASSES, FLYERS, RADIO, REELS, SYSTEM_PROMPT, TEMPLATES
+
+MODEL = "claude-sonnet-5-5"
+MAX_HISTORY = 20          # messages sent to the AI per turn (keeps it fast)
+TRACKER_FILE = "partner_tracker.json"
+STATUSES = ["Prospect", "Contacted", "In talks", "Confirmed", "Declined"]
+TYPES = ["Sponsor", "Partner org", "Grant", "Group class", "Media"]
+ASSETS = Path(__file__).parent / "assets"
+LOGO = str(ASSETS / "logo.png")
+
+st.set_page_config(page_title="Pump4ABeat Bot Pro", page_icon=LOGO, layout="wide")
+
+# ─── STYLE ──────────────────────────────────────────────────────────
+st.markdown(
+    """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&display=swap');
+html, body, [class*="css"], .stMarkdown, .stButton button { font-family: 'Inter', sans-serif; }
+h1, h2, h3 { font-weight: 800 !important; letter-spacing: -.01em; }
+.block-container { padding-top: 2rem; max-width: 1150px; }
+.p4-hero { background: #0b0b0b; border: 1px solid #c9a227; border-radius: 16px;
+  padding: 22px 26px; margin-bottom: 18px; position: relative; overflow: hidden; }
+.p4-hero:after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+  background: linear-gradient(90deg, #e21e36 0%, #c9a227 50%, #e21e36 100%); }
+.p4-hero .kicker { color: #e9c46a; font-size: .72rem; font-weight: 700; letter-spacing: .22em; }
+.p4-hero h1 { color: #fff !important; margin: 2px 0 0; font-size: 2rem; }
+.p4-hero h1 .dot { color: #e21e36; }
+.p4-hero p { margin: 4px 0 0; color: #e9c46a; }
+.p4-tag { display: inline-block; font-size: .72rem; padding: 2px 9px; border-radius: 999px;
+  background: rgba(201,162,39,.16); color: #e9c46a; font-weight: 600; }
+.p4-muted { color: #b8b8b8; font-size: .9rem; }
+[data-testid="stMetricValue"] { color: #e9c46a; }
+[data-testid="stChatMessage"] { border-radius: 14px; }
+.stButton button { border-radius: 10px; }
+.p4-foot { color: #8a8a8a; font-size: .75rem; text-align: center; margin-top: 2.5rem; }
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+# ─── HELPERS ────────────────────────────────────────────────────────
+@st.cache_resource
+def get_client():
+    return anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
+
+
+def hero(title, subtitle, kicker="#PUMP4ABEAT · CPR FOR EVERY COMMUNITY"):
+    st.markdown(f'<div class="p4-hero"><div class="kicker">{kicker}</div>'
+                f'<h1>{title}<span class="dot">.</span></h1><p>{subtitle}</p></div>',
+                unsafe_allow_html=True)
+
+
+def footer():
+    st.markdown('<div class="p4-foot">Kontinuity Healthiness & Wellness LLC · Nurse-led · '
+                'AHA Authorized Training Site · AI drafts should be reviewed before sending.</div>',
+                unsafe_allow_html=True)
+
+
+def go_chat(prompt):
+    """Send a prompt to the chat page and switch to it."""
+    st.session_state.pending_prompt = prompt
+    st.switch_page(PAGES["chat"])
+
+
+def default_tracker():
+    return pd.DataFrame([
+        {"Organization": "GOTB 2027 sponsors & partners", "Type": "Sponsor", "Amount": 0,
+         "Deadline": date(2027, 2, 15), "Status": "Prospect",
+         "Notes": "Fair & Summit planned March or April 2027. Set the real sign-up deadline."},
+        {"Organization": "Syracuse (NY) Alumni Chapter, Kappa Alpha Psi", "Type": "Partner org",
+         "Amount": 0, "Deadline": None, "Status": "Confirmed",
+         "Notes": "GOTB 2026 co-presenting partner"},
+    ])
+
+
+def load_tracker():
+    if os.path.exists(TRACKER_FILE):
+        try:
+            df = pd.read_json(TRACKER_FILE, orient="records")
+            df["Deadline"] = pd.to_datetime(df["Deadline"], errors="coerce").dt.date
+            return df
+        except Exception:
+            pass
+    df = default_tracker()
+    df["Deadline"] = pd.to_datetime(df["Deadline"], errors="coerce").dt.date
+    return df
+
+
+def save_tracker(df):
+    out = df.copy()
+    out["Deadline"] = out["Deadline"].astype(str)
+    out.to_json(TRACKER_FILE, orient="records", indent=2)
+
+
+def tracker():
+    if "tracker" not in st.session_state:
+        st.session_state.tracker = load_tracker()
+    return st.session_state.tracker
+
+
+def file_to_blocks(f):
+    """Turn an uploaded file into content blocks the AI can read."""
+    data = f.getvalue()
+    name = f.name.lower()
+    if name.endswith(".pdf"):
+        return [{"type": "document", "title": f.name,
+                 "source": {"type": "base64", "media_type": "application/pdf",
+                            "data": base64.b64encode(data).decode()}}]
+    if name.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+        media = f.type or "image/png"
+        return [{"type": "image",
+                 "source": {"type": "base64", "media_type": media,
+                            "data": base64.b64encode(data).decode()}}]
+    if name.endswith(".docx"):
+        from docx import Document
+        doc = Document(io.BytesIO(data))
+        text = "\n".join(p.text for p in doc.paragraphs if p.text.strip())
+        return [{"type": "text", "text": f"[Attached Word document: {f.name}]\n{text}"}]
+    if name.endswith(".xlsx"):
+        sheets = pd.read_excel(io.BytesIO(data), sheet_name=None)
+        text = "\n\n".join(f"Sheet {k}:\n{v.to_csv(index=False)}" for k, v in sheets.items())
+        return [{"type": "text", "text": f"[Attached spreadsheet: {f.name}]\n{text}"}]
+    text = data.decode("utf-8", errors="ignore")
+    return [{"type": "text", "text": f"[Attached file: {f.name}]\n{text}"}]
+
+
+def stream_reply(messages):
+    """Stream the AI reply as text chunks."""
+    system = [{"type": "text", "text": SYSTEM_PROMPT,
+               "cache_control": {"type": "ephemeral"}}]  # prompt caching = faster replies
+    if st.session_state.get("language") == "Español":
+        system.append({"type": "text", "text": "Respond in Spanish (español) unless asked otherwise."})
+    kwargs = dict(model=MODEL, max_tokens=8000, system=system, messages=messages)
+    if st.session_state.get("web_search"):
+        kwargs["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}]
+    with get_client().messages.stream(**kwargs) as stream:
+        for text in stream.text_stream:
+            yield text
+
+
+def api_history():
+    msgs = [{"role": m["role"], "content": m["content"]}
+            for m in st.session_state.messages[-MAX_HISTORY:]]
+    while msgs and msgs[0]["role"] != "user":
+        msgs.pop(0)
+    return msgs
+
+
+# ─── LOGIN ──────────────────────────────────────────────────────────
+def login_screen():
+    _, mid, _ = st.columns([1, 1.3, 1])
+    with mid:
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.image(LOGO, width=170)
+        hero("Pump4ABeat Bot Pro", "AI assistant · Kontinuity Healthiness & Wellness LLC",
+             kicker="TEAM SIGN-IN")
+        with st.form("login"):
+            pw = st.text_input("Password", type="password")
+            if st.form_submit_button("Sign in", type="primary", width="stretch"):
+                if hmac.compare_digest(pw, str(st.secrets.get("APP_PASSWORD", "pump4abeat"))):
+                    st.session_state.authed = True
+                    st.rerun()
+                else:
+                    st.error("Incorrect password")
+        st.caption("Authorized Pump4ABeat team members only.")
+
+
+# ─── PAGES ──────────────────────────────────────────────────────────
+def dashboard_page():
+    hero("Save a life", "One class at a time. Here's where Pump4ABeat stands today.")
+    df = tracker()
+    confirmed = int((df["Status"] == "Confirmed").sum())
+    active = int(df["Status"].isin(["Prospect", "Contacted", "In talks"]).sum())
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("GOTB partner orgs (2026)", "36", "from 20+ in 2025")
+    c2.metric("Participation growth", "~63%", "GOTB 2026")
+    c3.metric("Class price", "$65", "AHA 2-year eCard", delta_color="off")
+    c4.metric("Partners confirmed", confirmed, f"{active} in progress", delta_color="off")
+
+    left, right = st.columns([1.4, 1], gap="large")
+    with left:
+        st.subheader("Quick actions")
+        a, b = st.columns(2)
+        if a.button("🤝 GOTB 2027 sponsor letter", width="stretch"):
+            go_chat(TEMPLATES[1]["prompt"])
+        if b.button("🔎 Find grants & funders", width="stretch"):
+            st.session_state.web_search = True
+            go_chat("Search the web for current grants and funders that fit Pump4ABeat: community "
+                    "CPR/AED and Narcan training, health equity for Black and BIPOC communities, and "
+                    "MBE/small health-education businesses in Syracuse and Central New York. List the "
+                    "funder, amount, deadline, eligibility (note whether an LLC can apply), and why "
+                    "Pump4ABeat fits.")
+        if a.button("📣 Next class promo", width="stretch"):
+            go_chat(TEMPLATES[3]["prompt"])
+        if b.button("📱 5 social posts", width="stretch"):
+            go_chat(TEMPLATES[4]["prompt"])
+        st.image(str(ASSETS / "flyers" / "gotb_2027_partners.jpg"), width=360)
+    with right:
+        st.subheader("Upcoming deadlines")
+        today = date.today()
+        open_ = df[df["Status"].isin(["Prospect", "Contacted", "In talks"]) & df["Deadline"].notna()]
+        upcoming = open_[open_["Deadline"] >= today].sort_values("Deadline")
+        if upcoming.empty:
+            st.markdown('<p class="p4-muted">No open deadlines. Add some in the Partner Tracker.</p>',
+                        unsafe_allow_html=True)
+        for _, r in upcoming.head(5).iterrows():
+            days = (r["Deadline"] - today).days
+            msg = f"**{r['Organization']}** · {r['Type']} · due {r['Deadline']:%b %d} ({days} days)"
+            if days <= 14:
+                st.warning(msg)
+            else:
+                st.info(msg)
+        st.subheader("Contact")
+        st.markdown("📞 315-553-4500  \n✉️ inquire@pump4abeat.com  \n🌐 www.pump4abeat.com  \n"
+                    "📸 @pump4abeat")
+    footer()
+
+
+def chat_page():
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+
+    if not st.session_state.messages:
+        hero("Pump4ABeat Bot Pro",
+             "Ask for a grant, a sponsor letter, class promo, talking points, or anything Pump4ABeat.")
+        cols = st.columns(3)
+        starters = [TEMPLATES[0], TEMPLATES[2], TEMPLATES[5]]
+        for col, t in zip(cols, starters):
+            if col.button(f"{t['icon']} {t['name']}", width="stretch"):
+                st.session_state.pending_prompt = t["prompt"]
+                st.rerun()
+
+    for m in st.session_state.messages:
+        with st.chat_message(m["role"], avatar=LOGO if m["role"] == "assistant" else "👤"):
+            st.markdown(m["display"])
+
+    submitted = st.chat_input(
+        "Message Pump4ABeat Bot Pro… (attach PDFs, Word, Excel, images)",
+        accept_file="multiple",
+        file_type=["pdf", "docx", "xlsx", "txt", "csv", "md", "png", "jpg", "jpeg", "webp"],
+    )
+
+    text, files = None, []
+    if submitted:
+        text, files = submitted.text, submitted.files
+    elif st.session_state.get("pending_prompt"):
+        text = st.session_state.pop("pending_prompt")
+
+    if not (text or files):
+        footer()
+        return
+
+    text = text or "Please review the attached file(s)."
+    content = list(st.session_state.pop("pending_blocks", []))
+    if content:
+        display_note = "\n\n📎 *flyer image attached*"
+    else:
+        display_note = ""
+    for f in files:
+        try:
+            content += file_to_blocks(f)
+        except Exception as e:
+            st.toast(f"Couldn't read {f.name}: {e}")
+    content.append({"type": "text", "text": text})
+    display = text + display_note + ("".join(f"\n\n📎 *{f.name}*" for f in files))
+
+    st.session_state.messages.append({"role": "user", "content": content, "display": display})
+    with st.chat_message("user", avatar="👤"):
+        st.markdown(display)
+
+    with st.chat_message("assistant", avatar=LOGO):
+        try:
+            reply = st.write_stream(stream_reply(api_history()))
+        except KeyError:
+            reply = "⚠️ No API key yet. Add ANTHROPIC_API_KEY in the app's Settings → Secrets."
+            st.error(reply)
+        except anthropic.AuthenticationError:
+            reply = "⚠️ The API key isn't valid. Check ANTHROPIC_API_KEY in the app's Secrets."
+            st.error(reply)
+        except Exception as e:
+            reply = f"⚠️ Something went wrong: {e}"
+            st.error(reply)
+    if isinstance(reply, list):
+        reply = "".join(str(x) for x in reply)
+    if not reply or reply.startswith("⚠️"):
+        st.session_state.messages.pop()  # drop the failed turn so the next try starts clean
+        return
+    st.session_state.messages.append({"role": "assistant", "content": reply, "display": reply})
+    st.download_button("⬇️ Download reply", reply,
+                       file_name=f"pump4abeat_{datetime.now():%Y%m%d_%H%M}.md",
+                       key=f"dl_{len(st.session_state.messages)}")
+
+
+def templates_page():
+    hero("Templates", "One click to a first draft built on Pump4ABeat's real info.")
+    tags = ["All"] + sorted({t["tag"] for t in TEMPLATES})
+    pick = st.segmented_control("Filter", tags, default="All", label_visibility="collapsed")
+    items = [t for t in TEMPLATES if pick in (None, "All") or t["tag"] == pick]
+    cols = st.columns(2, gap="medium")
+    for i, t in enumerate(items):
+        with cols[i % 2].container(border=True):
+            st.markdown(f"### {t['icon']} {t['name']}")
+            st.markdown(f'<span class="p4-tag">{t["tag"]}</span>', unsafe_allow_html=True)
+            st.markdown(f'<p class="p4-muted">{t["desc"]}</p>', unsafe_allow_html=True)
+            if st.button("Use template", key=f"tpl_{t['name']}", type="primary"):
+                go_chat(t["prompt"])
+    footer()
+
+
+def tracker_page():
+    hero("Partner Tracker", "Sponsors, partner orgs, grants and group classes in one place.")
+    df = tracker()
+
+    counts = df["Status"].value_counts()
+    cols = st.columns(len(STATUSES))
+    for col, s in zip(cols, STATUSES):
+        col.metric(s, int(counts.get(s, 0)))
+
+    with st.form("tracker_form"):
+        edited = st.data_editor(
+            df, num_rows="dynamic", width="stretch", hide_index=True,
+            column_config={
+                "Organization": st.column_config.TextColumn(required=True, width="medium"),
+                "Type": st.column_config.SelectboxColumn(options=TYPES, required=True),
+                "Amount": st.column_config.NumberColumn(format="$%d", min_value=0),
+                "Deadline": st.column_config.DateColumn(format="MMM D, YYYY"),
+                "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True),
+                "Notes": st.column_config.TextColumn(width="large"),
+            },
+        )
+        if st.form_submit_button("💾 Save changes", type="primary"):
+            st.session_state.tracker = edited.reset_index(drop=True)
+            save_tracker(st.session_state.tracker)
+            st.toast("Tracker saved")
+            st.rerun()
+
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇️ Export to CSV", df.to_csv(index=False), "pump4abeat_partners.csv",
+                       width="stretch")
+    up = c2.file_uploader("Import CSV", type="csv", label_visibility="collapsed")
+    if up is not None and st.session_state.get("last_import") != up.file_id:
+        new = pd.read_csv(up)
+        new["Deadline"] = pd.to_datetime(new.get("Deadline"), errors="coerce").dt.date
+        st.session_state.tracker = new
+        st.session_state.last_import = up.file_id
+        save_tracker(new)
+        st.rerun()
+    st.caption("Tip: export a CSV backup now and then. Streamlit Cloud can reset saved files "
+               "when the app restarts.")
+    footer()
+
+
+def classes_page():
+    hero("Classes", "$65 · AHA BLS or Heartsaver® CPR/AED · official AHA 2-year eCard")
+    a, b, c = st.columns(3)
+    a.markdown("**📅 Monthly classes**  \nNew dates every month at the Syracuse Dunbar Center, "
+               "1453 S State St (up to 15 spots)")
+    b.markdown("**👥 Group rates (10+)**  \nChurches, chapters, schools, jobs")
+    c.markdown("**💻 Virtual classes**  \nOnline + in-person skills check")
+    st.subheader("What you'll learn")
+    cols = st.columns(3, gap="medium")
+    for i, p in enumerate(CLASSES):
+        with cols[i % 3].container(border=True):
+            st.markdown(f"### {p['icon']} {p['name']}")
+            st.markdown(f'<span class="p4-tag">{p["detail"]}</span>', unsafe_allow_html=True)
+            st.markdown(f'<p class="p4-muted">{p["desc"]}</p>', unsafe_allow_html=True)
+            if st.button("Write promo for this", key=f"cls_{i}"):
+                go_chat(f"Write an Instagram caption, a short flyer blurb and a 30-second radio spot "
+                        f"promoting Pump4ABeat's {p['name']} training ({p['detail']}). Include how to "
+                        f"register at www.pump4abeat.com.")
+    footer()
+
+
+def media_page():
+    hero("Ads & Media", "Flyers, radio and reels, ready to reuse or rewrite.")
+    tab_f, tab_r, tab_v = st.tabs(["Flyers", "Radio", "Reels"])
+    with tab_f:
+        cols = st.columns(3, gap="medium")
+        for i, (fn, cap) in enumerate(FLYERS):
+            with cols[i % 3]:
+                st.image(str(ASSETS / "flyers" / fn), caption=cap, width="stretch")
+                if st.button("Rewrite this ad", key=f"fly_{i}"):
+                    path = ASSETS / "flyers" / fn
+                    st.session_state.pending_prompt = (
+                        f"Here is our flyer \"{cap}\". Write fresh copy for a new version of it: "
+                        "headline, subhead, body, and call to action. Then give 3 caption options.")
+                    st.session_state.pending_image = str(path)
+                    st.switch_page(PAGES["chat"])
+    with tab_r:
+        st.markdown("Recurring guest on George Kilpatrick's **Inspiration for the Nation**.")
+        cols = st.columns(3, gap="medium")
+        for col, (fn, cap) in zip(cols, RADIO):
+            col.image(str(ASSETS / "radio" / fn), caption=cap, width="stretch")
+    with tab_v:
+        cols = st.columns(2, gap="medium")
+        for col, (fn, cap) in zip(cols, REELS):
+            with col:
+                st.video(str(ASSETS / "reels" / fn))
+                st.caption(cap)
+        st.caption("Larger reels stay on Google Drive and Instagram, because GitHub limits file size.")
+    footer()
+
+
+# ─── APP ────────────────────────────────────────────────────────────
+if not st.session_state.get("authed"):
+    login_screen()
+    st.stop()
+
+PAGES = {
+    "dashboard": st.Page(dashboard_page, title="Dashboard", icon=":material/space_dashboard:", default=True),
+    "chat": st.Page(chat_page, title="AI Chat", icon=":material/chat:"),
+    "templates": st.Page(templates_page, title="Templates", icon=":material/description:"),
+    "tracker": st.Page(tracker_page, title="Partner Tracker", icon=":material/handshake:"),
+    "classes": st.Page(classes_page, title="Classes", icon=":material/favorite:"),
+    "media": st.Page(media_page, title="Ads & Media", icon=":material/campaign:"),
+}
+
+# A flyer sent from the Media page rides along with its prompt as an image attachment.
+if st.session_state.get("pending_image") and st.session_state.get("pending_prompt"):
+    img = Path(st.session_state.pop("pending_image"))
+    try:
+        b64 = base64.b64encode(img.read_bytes()).decode()
+        st.session_state.setdefault("messages", [])
+        st.session_state.pending_blocks = [{"type": "image", "source": {
+            "type": "base64", "media_type": "image/jpeg", "data": b64}}]
+    except Exception:
+        pass
+
+st.logo(LOGO, size="large")
+with st.sidebar:
+    st.markdown("### Pump4ABeat Bot Pro")
+    st.caption("Save a life. One class at a time.")
+
+nav = st.navigation(list(PAGES.values()))
+
+with st.sidebar:
+    st.divider()
+    st.selectbox("Language", ["English", "Español"], key="language")
+    st.toggle("Web search", key="web_search", help="Let the AI look up current grants, funders and news.")
+    if st.button("🆕 New chat", width="stretch"):
+        st.session_state.messages = []
+        st.switch_page(PAGES["chat"])
+    if st.button("Log out", width="stretch"):
+        st.session_state.clear()
+        st.rerun()
+
+nav.run()
