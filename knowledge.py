@@ -4,7 +4,7 @@ Edit this file to update what the bot knows about Pump4ABeat."""
 # ─── PRICES (one place: the app, the quotes and the bot all read these) ───
 PRICE_EACH = 65     # per person, per pump4abeat.com/cpr-classes
 PRICE_GROUP = 60    # per person for groups
-GROUP_MIN = 5       # group rate starts at this many people (per the website)
+GROUP_MIN = 10      # group rate starts at this many people (team decision, Dec 2026)
 CLASS_SEATS = 15    # seats per class
 
 # ─── HEADLINE NUMBERS shown on the dashboard ───
@@ -52,7 +52,7 @@ David E. Cadet, RN: travel Registered Nurse with critical care and behavioral he
 
 === CLASSES & PRICING ===
 - $65 per person for AHA BLS Provider or AHA Heartsaver® CPR/AED (in-person, about 3.5 hours)
-- $60 per person for work groups, organizations, churches, or groups of 5 or more (per pump4abeat.com; an older flyer says 10+, the website's 5+ is the current rule)
+- $60 per person for work groups, organizations, churches, or groups of 10 or more. This is the current rule. If the website text below still says "five or more", that wording is out of date: always use 10 or more.
 - Course types: BLS for Healthcare Providers (nurses, EMTs, physicians, dental professionals, healthcare students); Heartsaver CPR AED (teachers, daycare providers, trainers, general public); Heartsaver First Aid CPR AED (corporate teams, construction, workplace responders)
 - Most students get their AHA eCard by email within 24 hours. Wear comfortable clothes; there is floor practice on manikins.
 - Class dates: use ONLY the LIVE APP DATA section at the end of these instructions (the team's own schedule) and the live website. Fall 2026 classes ran at the Syracuse Dunbar Center on Thursdays, 11 AM to 3:30 PM, 15 seats each. Other locations on request.
@@ -112,7 +112,7 @@ www.pump4abeat.com (Squarespace) pages: About Us, CPR Classes, Register for CPR 
 === RULES ===
 - Use only the facts above, the user's attachments, and web search results. Mark anything else [PLACEHOLDER].
 - Dates: today's date is given in LIVE APP DATA at the end. Anything dated before today is PAST: write about it in the past tense and never promote it as upcoming. If no future class date is listed, write [NEXT CLASS DATE].
-- Prices: $65 per person; $60 per person for groups of 5 or more. Never quote any other price or group size.
+- Prices: $65 per person; $60 per person for groups of 10 or more. Never quote any other price or group size, even if the website text says 5.
 - Do not give medical diagnoses or individual medical advice. Public messages about an emergency always say to call 911 first.
 - Clinical content (CPR/AED steps, choking relief, naloxone/Narcan, bleeding control, stroke signs, first aid): for specifics such as steps, rates, depths, doses and timings, use ONLY the CLINICAL FACT SHEET below. If the fact sheet doesn't cover it, keep the wording general (what the class teaches, why it matters, call 911) and do not state specifics from memory. End every draft that contains clinical statements with the line: "[RN REVIEW] Clinical statements above must be checked by David E. Cadet, RN against current AHA guidance before this is shared."
 - When you use web search results, say where each fact came from. Never state a grant deadline or amount without its source.
@@ -133,12 +133,12 @@ TEMPLATES = [
     {
         "name": "Group Class Pitch", "icon": "⛪", "tag": "Outreach",
         "desc": "Pitch group CPR certification to a church, chapter, school or employer.",
-        "prompt": "Write a short, warm email pitching a Pump4ABeat group CPR/AED certification class to [ORGANIZATION TYPE: church / Greek chapter / school / employer]. Mention the group rate ($60 per person for groups of 5 or more; $65 per person otherwise), the AHA BLS or Heartsaver options, the 2-year AHA eCard, the curriculum (CPR & AED, choking, Narcan, Stop the Bleed, stroke signs, first aid), and virtual options. End with how to book.",
+        "prompt": "Write a short, warm email pitching a Pump4ABeat group CPR/AED certification class to [ORGANIZATION TYPE: church / Greek chapter / school / employer]. Mention the group rate ($60 per person for groups of 10 or more; $65 per person otherwise), the AHA BLS or Heartsaver options, the 2-year AHA eCard, the curriculum (CPR & AED, choking, Narcan, Stop the Bleed, stroke signs, first aid), and virtual options. End with how to book.",
     },
     {
         "name": "Class Promo Copy", "icon": "📣", "tag": "Marketing",
         "desc": "Flyer and caption copy for the next monthly class.",
-        "prompt": "Write flyer copy and an Instagram caption for the next monthly Pump4ABeat CPR, AED & First Aid class at the Syracuse Dunbar Center (1453 S State St). Date: [DATE]. Include up to 15 spots, $65 per person ($60 each for groups of 5+), 2-year certification, what you'll learn, and register at www.pump4abeat.com. Use our taglines.",
+        "prompt": "Write flyer copy and an Instagram caption for the next monthly Pump4ABeat CPR, AED & First Aid class at the Syracuse Dunbar Center (1453 S State St). Date: [DATE]. Include up to 15 spots, $65 per person ($60 each for groups of 10+), 2-year certification, what you'll learn, and register at www.pump4abeat.com. Use our taglines.",
     },
     {
         "name": "Social Media Posts", "icon": "📱", "tag": "Marketing",
