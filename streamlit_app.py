@@ -3,6 +3,7 @@ import base64
 import calendar
 import hmac
 import io
+import json
 import os
 import re
 import time
@@ -14,6 +15,7 @@ import anthropic
 import pandas as pd
 import streamlit as st
 
+import flyer
 from knowledge import (CLASS_SEATS, CLASSES, FLYERS, GOTB_GROWTH, GOTB_PARTNERS,
                        GOTB_PARTNERS_NOTE, GROUP_MIN, PRICE_EACH, PRICE_GROUP, RADIO, REELS,
                        TEMPLATES, system_prompt)
@@ -892,6 +894,9 @@ def schedule_page():
                 with b:
                     if st.button("Promo for this class", key=f"promo_{i}", width="stretch"):
                         go_chat(promo_prompt(r))
+                    if st.button("🖼️ Make a flyer", key=f"flyer_{i}", width="stretch"):
+                        st.session_state.flyer_seed = class_flyer(r)
+                        st.switch_page(PAGES["flyer"])
                     if st.button("Reminder for students", key=f"remind_{i}", width="stretch"):
                         go_chat(f"Write a friendly reminder email and a short text message for "
                                 f"students registered for the Pump4ABeat {r['Course']} class on "
@@ -1090,6 +1095,193 @@ def quote_page():
     footer()
 
 
+# ─── FLYER MAKER: on-brand event images, drawn from exact text ───────
+FLY_FIELDS = {
+    "fly_kicker": flyer.DEFAULTS["kicker"], "fly_headline": "Save a life",
+    "fly_gold": "One class at a time.", "fly_date": "", "fly_time": "", "fly_location": "",
+    "fly_price": "", "fly_price_note": "", "fly_highlights": "",
+    "fly_chips_title": "WHAT YOU'LL LEARN", "fly_chips": "",
+    "fly_cta_label": "REGISTER ONLINE", "fly_cta": "www.pump4abeat.com",
+}
+FLY_LIMITS = {"fly_kicker": 48, "fly_headline": 40, "fly_gold": 60, "fly_date": 60, "fly_time": 40,
+              "fly_location": 90, "fly_price": 10, "fly_price_note": 50, "fly_chips_title": 26,
+              "fly_cta_label": 22, "fly_cta": 50}
+
+
+def class_flyer(r):
+    """Flyer fields for one class on the schedule, using its real date, seats and price."""
+    d = r["Date"]
+    seats, reg = num(r["Seats"]), num(r["Registered"])
+    left = max(seats - reg, 0)
+    price = num(r["Price"], PRICE_EACH)
+    course = str(r["Course"] or "CPR class")
+    aha = course in COURSES[:3]
+    points = (["AHA 2-year eCard"] if aha else []) + \
+             [f"Only {left} seats left" if 0 < left < seats else f"Only {seats} seats"] * bool(seats) + \
+             ["Hands-on practice"]
+    return {
+        **FLY_FIELDS,
+        "fly_headline": "Learn CPR" if aha else "Be ready to help",
+        "fly_gold": course if "demo" in course.lower() else f"{course} class",
+        "fly_date": f"{d:%A, %B} {d.day}, {d.year}",
+        "fly_time": str(r["Time"] or ""), "fly_location": str(r["Location"] or ""),
+        "fly_price": f"${price}" if price else "FREE",
+        "fly_price_note": (f"per person · ${PRICE_GROUP} each for groups of {GROUP_MIN}+"
+                           if aha and price == PRICE_EACH else ("per person" if price else "open to all")),
+        "fly_highlights": "\n".join(points),
+        "fly_chips": "\n".join(c["name"] for c in CLASSES) if aha else "",
+        "fly_cta": "www.pump4abeat.com",
+    }
+
+
+def flyer_spec():
+    ss = st.session_state
+    lines = lambda k: [x.strip() for x in str(ss.get(k, "")).splitlines() if x.strip()]
+    return {"kicker": ss.fly_kicker, "headline": ss.fly_headline, "headline_gold": ss.fly_gold,
+            "date": ss.fly_date, "time": ss.fly_time, "location": ss.fly_location,
+            "price": ss.fly_price, "price_note": ss.fly_price_note,
+            "highlights": lines("fly_highlights")[:3], "chips_title": ss.fly_chips_title,
+            "chips": lines("fly_chips")[:6], "cta_label": ss.fly_cta_label, "cta": ss.fly_cta}
+
+
+@st.cache_data(show_spinner=False, max_entries=60)
+def flyer_png(spec_json, w, h):
+    return flyer.render(json.loads(spec_json), (w, h))
+
+
+def flyer_copy(brief):
+    """Ask the AI for flyer wording. It only fills text boxes; the picture is drawn by flyer.py."""
+    ss = st.session_state
+    current = {k[4:]: ss[k] for k in FLY_FIELDS}
+    ask = (
+        "Write the wording for ONE Pump4ABeat event flyer image. Reply with ONLY a JSON object, "
+        "no other text, with exactly these keys:\n"
+        'kicker (UPPERCASE, max 45 characters), headline (max 22 characters, no final period), '
+        'gold (second headline line, max 40), date, time, location, price (like "$65" or "FREE", '
+        'or ""), price_note (max 45), highlights (list of up to 3 strings, each max 32), '
+        "chips_title (UPPERCASE, max 24), chips (list of up to 6 strings, each max 18), "
+        "cta_label (UPPERCASE, max 20), cta (one web address, email or phone, max 40).\n"
+        "Rules: use only real facts from your instructions, LIVE APP DATA and the brief. If a "
+        'date, time, place or price is not known, use "" and never guess. No emoji. No clinical '
+        "instructions (no steps, rates, doses): a flyer only says what the event is and how to "
+        "join.\n\n"
+        f"Brief from the team: {brief or 'Improve the wording of the current flyer.'}\n\n"
+        f"Current fields (keep the facts already filled in unless the brief changes them):\n"
+        f"{json.dumps(current, ensure_ascii=False)}")
+    system = [{"type": "text", "text": system_prompt(), "cache_control": {"type": "ephemeral"}},
+              {"type": "text", "text": live_context()}]
+    if ss.get("language") == "Español":
+        system.append({"type": "text", "text": "Write the flyer wording in Spanish (español)."})
+    msg = get_client().messages.create(model=MODEL, max_tokens=900, system=system,
+                                       messages=[{"role": "user", "content": ask}])
+    text = "".join(getattr(b, "text", "") for b in msg.content)
+    found = re.search(r"\{.*\}", text, re.S)
+    data = json.loads(found.group(0))
+    out = {}
+    for k in FLY_FIELDS:
+        v = data.get(k[4:])
+        if isinstance(v, list):
+            v = "\n".join(str(x).strip() for x in v if str(x).strip())
+        if isinstance(v, (str, int, float)):
+            out[k] = str(v).strip()[:FLY_LIMITS.get(k, 400)]
+    return out
+
+
+def flyer_page():
+    ss = st.session_state
+    hero("Flyer Maker", "On-brand event images in your colors and logo. The text is drawn exactly "
+                        "as typed, so dates and prices are always right.")
+    saved = ss.get("flyer_saved", FLY_FIELDS)        # fields survive a visit to another page
+    for k in FLY_FIELDS:
+        if k not in ss:
+            ss[k] = saved.get(k, FLY_FIELDS[k])
+    if ss.get("flyer_seed"):                         # sent here from the Class Schedule page
+        ss.update(ss.pop("flyer_seed"))
+
+    sch = schedule()
+    up = sch[sch["Date"].notna() & (sch["Date"] >= today())].sort_values("Date").head(12)
+    labels = {f"{r['Date']:%a %b %d, %Y} · {r['Course']}": r for _, r in up.iterrows()}
+    with st.container(border=True):
+        a, b = st.columns(2, gap="large")
+        with a:
+            st.markdown("**Start from a class on your schedule**")
+            pick = st.selectbox("Class", list(labels) or ["No upcoming classes"],
+                                label_visibility="collapsed", disabled=not labels)
+            if st.button("Fill in from this class", disabled=not labels, width="stretch"):
+                ss.update(class_flyer(labels[pick]))
+        with b:
+            st.markdown("**Or let the AI write the wording**")
+            brief = st.text_input("Brief", label_visibility="collapsed", max_chars=300,
+                                  placeholder="e.g. GOTB 2027 partners wanted, or a free "
+                                              "hands-only CPR demo at Bethany Baptist")
+            if st.button("✨ Write the wording with AI", type="primary", width="stretch"):
+                if not (_has_secrets() and st.secrets.get("ANTHROPIC_API_KEY")):
+                    st.error("No API key yet. Add ANTHROPIC_API_KEY in the app's Settings → Secrets.")
+                else:
+                    try:
+                        with st.spinner("Writing…"):
+                            ss.update(flyer_copy(brief))
+                    except Exception as e:
+                        st.error(f"The AI couldn't write the wording this time ({e}). The fields "
+                                 "below are unchanged; try again or type them in.")
+
+    left, right = st.columns([1, 1.15], gap="large")
+    with left:
+        st.subheader("Wording")
+        st.text_input("Small line at the top", key="fly_kicker", max_chars=FLY_LIMITS["fly_kicker"])
+        a, b = st.columns(2)
+        a.text_input("Headline (white)", key="fly_headline", max_chars=FLY_LIMITS["fly_headline"])
+        b.text_input("Headline (gold)", key="fly_gold", max_chars=FLY_LIMITS["fly_gold"])
+        a, b = st.columns(2)
+        a.text_input("Date", key="fly_date", max_chars=FLY_LIMITS["fly_date"],
+                     placeholder="Thursday, December 17, 2026")
+        b.text_input("Time", key="fly_time", max_chars=FLY_LIMITS["fly_time"],
+                     placeholder="11:00 AM - 3:30 PM")
+        st.text_input("Location", key="fly_location", max_chars=FLY_LIMITS["fly_location"])
+        a, b = st.columns([1, 2])
+        a.text_input("Price", key="fly_price", max_chars=FLY_LIMITS["fly_price"],
+                     placeholder="$65 or FREE", help="Leave empty to hide the red price block.")
+        b.text_input("Under the price", key="fly_price_note", max_chars=FLY_LIMITS["fly_price_note"])
+        st.text_area("Gold bar: up to 3 short points, one per line", key="fly_highlights", height=100)
+        a, b = st.columns([1, 2])
+        a.text_input("Tags title", key="fly_chips_title", max_chars=FLY_LIMITS["fly_chips_title"])
+        b.text_area("Tags: up to 6, one per line", key="fly_chips", height=160)
+        a, b = st.columns([1, 2])
+        a.text_input("Bottom label", key="fly_cta_label", max_chars=FLY_LIMITS["fly_cta_label"])
+        b.text_input("Website, email or phone to sign up", key="fly_cta",
+                     max_chars=FLY_LIMITS["fly_cta"])
+        if st.button("Start over"):
+            ss.flyer_seed = dict(FLY_FIELDS)
+            st.rerun()
+
+    spec = flyer_spec()
+    spec_json = json.dumps(spec, sort_keys=True, ensure_ascii=False)
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", f"{spec['headline']} {spec['date']}").strip("_").lower() or "flyer"
+    with right:
+        st.subheader("Preview")
+        if re.search(r"\[[A-Z][A-Z /]+\]", " ".join(str(v) for v in spec.values())):
+            st.warning("There is still a [PLACEHOLDER] on the flyer. Fill it in before posting.")
+        tabs = st.tabs(list(flyer.SIZES))
+        for tab, (name, (w, h)) in zip(tabs, flyer.SIZES.items()):
+            with tab:
+                try:
+                    png = flyer_png(spec_json, w, h)
+                except Exception as e:
+                    st.error(f"Couldn't draw this size: {e}")
+                    continue
+                st.image(png, width=520 if h == w else 300)
+                st.download_button(f"⬇️ Download {name} PNG ({w} × {h})", png, mime="image/png",
+                                   file_name=f"pump4abeat_{slug}_{w}x{h}.png", key=f"flydl_{h}",
+                                   type="primary")
+        if st.button("📝 Write captions for this flyer"):
+            go_chat("Write an Instagram caption, a Facebook post and a story sticker line to go with "
+                    "this Pump4ABeat flyer. Keep every fact exactly as on the flyer.\n\n"
+                    + "\n".join(f"{k}: {v if isinstance(v, str) else ', '.join(v)}"
+                                for k, v in spec.items() if v))
+    ss.flyer_saved = {k: ss[k] for k in FLY_FIELDS}
+    footer()
+
+
 # ─── APP ────────────────────────────────────────────────────────────
 if not st.session_state.get("authed"):
     login_screen()
@@ -1103,6 +1295,7 @@ PAGES = {
     "schedule": st.Page(schedule_page, title="Class Schedule", icon=":material/calendar_month:"),
     "certs": st.Page(certs_page, title="Certifications", icon=":material/badge:"),
     "quote": st.Page(quote_page, title="Group Quote", icon=":material/request_quote:"),
+    "flyer": st.Page(flyer_page, title="Flyer Maker", icon=":material/image:"),
     "classes": st.Page(classes_page, title="What We Teach", icon=":material/favorite:"),
     "media": st.Page(media_page, title="Ads & Media", icon=":material/campaign:"),
 }

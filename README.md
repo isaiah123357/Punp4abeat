@@ -18,6 +18,14 @@ ANTHROPIC_API_KEY = "..."
 APP_PASSWORD = "..."
 ```
 
+## Flyer Maker
+
+The Flyer Maker page draws event images (Instagram square and story sizes) in the brand
+colors with the logo. The AI only suggests wording; the picture itself is drawn by
+`flyer.py` from the exact text in the boxes, so dates and prices cannot be misspelled.
+Colors, default contact details and layout are at the top of `flyer.py`. Fonts are Inter
+(SIL Open Font License) in `assets/fonts/`.
+
 ## Where to change things
 
 Everything the bot knows lives in `knowledge.py`:
