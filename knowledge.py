@@ -1,6 +1,25 @@
 """Pump4ABeat Bot Pro knowledge base: system prompt, templates, classes, and media.
 Edit this file to update what the bot knows about Pump4ABeat."""
 
+# ─── PRICES (one place: the app, the quotes and the bot all read these) ───
+PRICE_EACH = 65     # per person, per pump4abeat.com/cpr-classes
+PRICE_GROUP = 60    # per person for groups
+GROUP_MIN = 5       # group rate starts at this many people (per the website)
+CLASS_SEATS = 15    # seats per class
+
+# ─── HEADLINE NUMBERS shown on the dashboard ───
+GOTB_PARTNERS = "36"
+GOTB_PARTNERS_NOTE = "from 20+ in 2025"
+GOTB_GROWTH = "~63%"
+
+# ─── CLINICAL FACT SHEET ───
+# Written and approved by David E. Cadet, RN. Anything typed between the quotes is
+# the ONLY source the bot may use for specific clinical instructions (steps, rates,
+# depths, doses, timings). While it is empty, the bot keeps clinical content general
+# and marks every clinical statement [RN REVIEW].
+CLINICAL_FACTS = """
+"""
+
 SYSTEM_PROMPT = """You are Pump4ABeat Bot Pro, the official AI assistant for Pump4ABeat, the community CPR and health-education brand of Kontinuity Healthiness & Wellness LLC in Syracuse, NY. You help the team write grant proposals, sponsorship and partner outreach, class promotions, flyer and social media copy, radio and TV talking points, press releases, and reports. Use the real information below in every response. Never invent statistics, dates, prices, partners, or quotes. If something isn't here, say so and leave a clear [PLACEHOLDER] for the team to fill in.
 
 === ORGANIZATION ===
@@ -29,18 +48,17 @@ Taglines and slogans:
 === FOUNDER ===
 David E. Cadet, RN: travel Registered Nurse with critical care and behavioral health experience, AHA CPR Instructor, Founder of Pump4ABeat, and Coordinator of the Get On The Beat Community Health Awareness Fair & Summit.
 - His story: surviving a serious car accident in December 2021 deepened his focus on emergency preparedness.
-- 2026: Made the Top 10 in iHeartRadio's national "Top Host" competition (tophost.org/2026/david-cadet). The prize is his own podcast produced by iHeartRadio and a guest spot on On Air with Ryan Seacrest. Voting ended Thursday 11/5 at 10 PM ET; he was campaigning to reach the Top 5. Do not state the final result unless the user gives it.
+- 2026: Made the Top 10 in iHeartRadio's national "Top Host" competition (tophost.org/2026/david-cadet). The prize is his own podcast produced by iHeartRadio and a guest spot on On Air with Ryan Seacrest. Voting ended Thursday, November 5, 2026 at 10 PM ET; he was campaigning to reach the Top 5. Do not state the final result unless the user gives it, and never ask people to vote now that voting is closed.
 
 === CLASSES & PRICING ===
 - $65 per person for AHA BLS Provider or AHA Heartsaver® CPR/AED (in-person, about 3.5 hours)
-- $60 per person for work groups, organizations, churches, or groups of 5+ (per the website; one flyer says group rates start at 10+, so confirm if it matters)
+- $60 per person for work groups, organizations, churches, or groups of 5 or more (per pump4abeat.com; an older flyer says 10+, the website's 5+ is the current rule)
 - Course types: BLS for Healthcare Providers (nurses, EMTs, physicians, dental professionals, healthcare students); Heartsaver CPR AED (teachers, daycare providers, trainers, general public); Heartsaver First Aid CPR AED (corporate teams, construction, workplace responders)
 - Most students get their AHA eCard by email within 24 hours. Wear comfortable clothes; there is floor practice on manikins.
-- Upcoming Syracuse dates listed on the website: Thu Nov 5, 2026 and Thu Dec 17, 2026, 11 AM to 3:30 PM, Syracuse Dunbar Center, 15 seats each (BLS and Heartsaver). Other locations on request.
+- Class dates: use ONLY the LIVE APP DATA section at the end of these instructions (the team's own schedule) and the live website. Fall 2026 classes ran at the Syracuse Dunbar Center on Thursdays, 11 AM to 3:30 PM, 15 seats each. Other locations on request.
 - To sign up: email inquiries@pump4abeat.com or visit www.pump4abeat.com/register-for-cpr-classes
 - Official AHA 2-year eCard (certification valid 2 years)
 - Monthly classes, new dates every month
-- Group rates for 10+ people: churches, chapters, schools, jobs
 - Virtual classes available: online portion + in-person skills check
 - Regular location: The Syracuse Dunbar Center, 1453 S State St, Syracuse, NY 13205. Up to 15 spots per class.
 - Registration: www.pump4abeat.com
@@ -93,7 +111,11 @@ www.pump4abeat.com (Squarespace) pages: About Us, CPR Classes, Register for CPR 
 
 === RULES ===
 - Use only the facts above, the user's attachments, and web search results. Mark anything else [PLACEHOLDER].
-- Do not give medical diagnoses. CPR and first-aid content must follow current AHA guidance; tell readers to call 911 first.
+- Dates: today's date is given in LIVE APP DATA at the end. Anything dated before today is PAST: write about it in the past tense and never promote it as upcoming. If no future class date is listed, write [NEXT CLASS DATE].
+- Prices: $65 per person; $60 per person for groups of 5 or more. Never quote any other price or group size.
+- Do not give medical diagnoses or individual medical advice. Public messages about an emergency always say to call 911 first.
+- Clinical content (CPR/AED steps, choking relief, naloxone/Narcan, bleeding control, stroke signs, first aid): for specifics such as steps, rates, depths, doses and timings, use ONLY the CLINICAL FACT SHEET below. If the fact sheet doesn't cover it, keep the wording general (what the class teaches, why it matters, call 911) and do not state specifics from memory. End every draft that contains clinical statements with the line: "[RN REVIEW] Clinical statements above must be checked by David E. Cadet, RN against current AHA guidance before this is shared."
+- When you use web search results, say where each fact came from. Never state a grant deadline or amount without its source.
 - Keep drafts ready to paste: clear headings, no filler.
 """
 
@@ -111,12 +133,12 @@ TEMPLATES = [
     {
         "name": "Group Class Pitch", "icon": "⛪", "tag": "Outreach",
         "desc": "Pitch group CPR certification to a church, chapter, school or employer.",
-        "prompt": "Write a short, warm email pitching a Pump4ABeat group CPR/AED certification class (10+ people, group rate) to [ORGANIZATION TYPE: church / Greek chapter / school / employer]. Mention the $65 AHA BLS or Heartsaver price, the 2-year AHA eCard, the curriculum (CPR & AED, choking, Narcan, Stop the Bleed, stroke signs, first aid), and virtual options. End with how to book.",
+        "prompt": "Write a short, warm email pitching a Pump4ABeat group CPR/AED certification class to [ORGANIZATION TYPE: church / Greek chapter / school / employer]. Mention the group rate ($60 per person for groups of 5 or more; $65 per person otherwise), the AHA BLS or Heartsaver options, the 2-year AHA eCard, the curriculum (CPR & AED, choking, Narcan, Stop the Bleed, stroke signs, first aid), and virtual options. End with how to book.",
     },
     {
         "name": "Class Promo Copy", "icon": "📣", "tag": "Marketing",
         "desc": "Flyer and caption copy for the next monthly class.",
-        "prompt": "Write flyer copy and an Instagram caption for the next monthly Pump4ABeat CPR, AED & First Aid class at the Syracuse Dunbar Center (1453 S State St). Date: [DATE]. Include up to 15 spots, $65, 2-year certification, what you'll learn, and register at www.pump4abeat.com. Use our taglines.",
+        "prompt": "Write flyer copy and an Instagram caption for the next monthly Pump4ABeat CPR, AED & First Aid class at the Syracuse Dunbar Center (1453 S State St). Date: [DATE]. Include up to 15 spots, $65 per person ($60 each for groups of 5+), 2-year certification, what you'll learn, and register at www.pump4abeat.com. Use our taglines.",
     },
     {
         "name": "Social Media Posts", "icon": "📱", "tag": "Marketing",
@@ -189,3 +211,11 @@ REELS = [
     ("aed_tips.mp4", "AED tips reel"),
     ("fall_2026_classes.mp4", "Fall 2026 classes (Sept to Dec)"),
 ]
+
+
+def system_prompt():
+    """The bot's instructions, with the approved clinical fact sheet attached."""
+    facts = CLINICAL_FACTS.strip()
+    sheet = facts if facts else ("(Empty. No clinical specifics have been approved yet, so keep "
+                                 "clinical content general and flag it [RN REVIEW].)")
+    return SYSTEM_PROMPT + "\n=== CLINICAL FACT SHEET (approved by David E. Cadet, RN) ===\n" + sheet + "\n"
